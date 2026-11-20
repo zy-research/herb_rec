@@ -1,0 +1,5 @@
+# Python 3.12.2（与官方基线相同）
+numpy==1.26.4
+torch==2.5.1
+scipy==1.14.1
+lightgbm==4.7.0

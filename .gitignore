@@ -1,0 +1,12 @@
+# 课程数据不上传
+data/
+features/
+
+# 运行结果与缓存
+result/
+__pycache__/
+*.pyc
+
+# IDE
+.idea/
+.vscode/
