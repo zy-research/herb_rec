@@ -1,13 +1,14 @@
 """第二阶段：学习排序（Learning to Rank）重排。
 
 流程（"召回 → 排序"两阶段）：
-  1. 召回：统计模型给每条记录打分，取前 C 味药作为候选（C=40 时覆盖约 68% 的真实用药）。
-  2. 特征：对每个 (记录, 候选药) 计算 14 个特征——不同 p 的 kNN 投票、条件概率、热度、
-     同症状组合的训练记录数、药与药之间的共现一致性、名称语义相似度等。
-  3. 排序：LightGBM 学习"哪种特征组合下这味药更可能在真实处方里"，按预测值取 Top-5。
+  1. 召回：统计模型给每条记录打分，取前 C 味药作为候选（C=40 时覆盖约 67% 的真实用药）。
+  2. 特征：对每个 (记录, 候选药) 计算 14 个统计特征——不同 p 的 kNN 投票、条件概率、热度、
+     同症状组合的训练记录数、药与药之间的共现一致性、名称语义相似度等；
+     若给出神经集成的概率，再加 3 个神经特征（概率、名次、与本行最大值之比）。
+  3. 排序：LightGBM 学习"哪种特征组合下这味药更可能在真实处方里"。
 
 为避免"自己预测自己"，训练排序模型用的特征随机分成 5 折，
-每折的特征只用其余 4 折拟合的统计模型来算（out-of-fold）。
+每折的特征（包括神经模型的概率）只用其余 4 折训练的模型来算（out-of-fold）。
 """
 from collections import Counter
 
@@ -18,6 +19,15 @@ from stat_model import StatRecommender
 C = 40
 FEATURES = ['knn32', 'knn8', 'knn2', 'cond', 'pop', 'base', 'base_rank', 'grp_log', 'n_sym',
             'cooc', 'bge_sim', 'knn32_raw', 'cond_max', 'herb_logcnt']
+NN_FEATURES = ['nn', 'nn_rank', 'nn_ratio']
+
+
+def neural_columns(nn, cand):
+    """神经集成的 3 个特征：概率、行内名次（0~1，越大越靠前）、与本行最大概率之比。"""
+    rows = np.arange(len(nn))[:, None]
+    r = np.argsort(np.argsort(-nn, axis=1, kind='stable'), axis=1, kind='stable')
+    rank01 = (1 - r / nn.shape[1]).astype(np.float32)
+    return [nn[rows, cand], rank01[rows, cand], (nn / nn.max(1, keepdims=True))[rows, cand]]
 
 
 class FeatureBuilder:
@@ -44,7 +54,8 @@ class FeatureBuilder:
         np.fill_diagonal(self.hh, 0)
         return self
 
-    def transform(self, ids):
+    def transform(self, ids, nn=None):
+        """返回候选 [N, C] 和特征 [N, C, D]；nn 为神经集成概率 [N, H]（可选）。"""
         ds = self.ds
         x = ds.symptom_matrix(ids)
         k32, cond, pop = self.m32.parts(x)
@@ -77,12 +88,17 @@ class FeatureBuilder:
             np.broadcast_to(grp[:, None], cand.shape), np.broadcast_to(nsym[:, None], cand.shape),
             g(cooc), g(bge), g(k32raw), g(cond_max), self.herb_logcnt[cand],
         ]
+        if nn is not None:
+            cols += neural_columns(nn, cand)
         feats = np.stack(cols, axis=-1).astype(np.float32)
         return cand, feats
 
 
-def oof_features(ds, ids, folds=5, f1_weight=True, seed=2026):
-    """out-of-fold 特征：记录随机分成 folds 折，每一折的特征只用其余折拟合的统计模型计算。"""
+def oof_features(ds, ids, folds=5, f1_weight=True, seed=2026, neural=None):
+    """out-of-fold 特征：记录随机分成 folds 折，每一折的特征只用其余折拟合的模型计算。
+
+    neural(rest, part)：用 rest 训练神经集成、返回 part 的概率；为 None 时只用统计特征。
+    """
     ids = sorted(ids)
     order = np.random.default_rng(seed).permutation(len(ids))
     bounds = np.linspace(0, len(ids), folds + 1).astype(int)
@@ -92,7 +108,8 @@ def oof_features(ds, ids, folds=5, f1_weight=True, seed=2026):
         inside[order[bounds[i]:bounds[i + 1]]] = True
         part = [u for u, m in zip(ids, inside) if m]
         rest = [u for u, m in zip(ids, inside) if not m]
-        cand, f = FeatureBuilder(ds, f1_weight).fit(rest).transform(part)
+        nn = neural(rest, part) if neural is not None else None
+        cand, f = FeatureBuilder(ds, f1_weight).fit(rest).transform(part, nn)
         cands.append(cand)
         feats.append(f)
         labels.append(np.array([[h in ds.labels[u] for h in row] for u, row in zip(part, cand)], np.float32))
@@ -111,5 +128,6 @@ def train_ranker(feats, labels, weights, seed=2026, rounds=300):
                   feature_fraction=0.8, bagging_fraction=0.8, bagging_freq=1, lambda_l2=1.0,
                   seed=seed, verbose=-1, num_threads=8, deterministic=True, force_row_wise=True)
     # 样本权重 2/(5+|G|)：最大化"期望 F1"而不是"期望命中数"
-    ds_ = lgb.Dataset(X, yv, weight=np.repeat(weights, c), feature_name=FEATURES)
+    names = FEATURES + NN_FEATURES if d > len(FEATURES) else FEATURES
+    ds_ = lgb.Dataset(X, yv, weight=np.repeat(weights, c), feature_name=names)
     return lgb.train(params, ds_, num_boost_round=rounds)
