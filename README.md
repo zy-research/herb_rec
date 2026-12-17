@@ -16,6 +16,7 @@ WEB 搜索与推荐系统导论 2026 大作业。根据一条处方记录的症�
 ```bash
 conda create -n dl312 python=3.12.2 pip -y
 conda activate dl312
+pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124   # GPU 版 PyTorch
 pip install -r requirements.txt
 ```
 
