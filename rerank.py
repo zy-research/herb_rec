@@ -1,14 +1,14 @@
-"""第二阶段：学习排序（Learning to Rank）重排。
+"""召回候选、构造特征与精排（Learning to Rank）。
 
-流程（"召回 → 排序"两阶段）：
-  1. 召回：统计模型给每条记录打分，取前 C 味药作为候选（C=40 时覆盖约 67% 的真实用药）。
-  2. 特征：对每个 (记录, 候选药) 计算 14 个统计特征——不同 p 的 kNN 投票、条件概率、热度、
+流程（召回—排序两阶段）：
+  1. 召回：三路打分加权求和，每条记录取前 C 味药作为候选（C=40 时覆盖约 68% 的真实用药）。
+  2. 特征：对每个 (记录, 候选药) 计算 14 个统计特征——不同 ρ 的相似病例投票、条件概率、热度、
      同症状组合的训练记录数、药与药之间的共现一致性、名称语义相似度等；
-     若给出神经集成的概率，再加 3 个神经特征（概率、名次、与本行最大值之比）。
+     若给出神经推荐模型的概率，再加 3 个神经网络特征（概率、名次、与本行最大值之比）。
   3. 排序：LightGBM 学习"哪种特征组合下这味药更可能在真实处方里"。
 
 为避免"自己预测自己"，训练排序模型用的特征随机分成 5 折，
-每折的特征（包括神经模型的概率）只用其余 4 折训练的模型来算（out-of-fold）。
+每折的特征（包括神经推荐模型的概率）只用其余 4 折训练的模型来算（out-of-fold）。
 """
 from collections import Counter
 
@@ -23,7 +23,7 @@ NN_FEATURES = ['nn', 'nn_rank', 'nn_ratio']
 
 
 def neural_columns(nn, cand):
-    """神经集成的 3 个特征：概率、行内名次（0~1，越大越靠前）、与本行最大概率之比。"""
+    """3 个神经网络特征：神经推荐模型的概率、行内名次（0~1，越大越靠前）、与本行最大概率之比。"""
     rows = np.arange(len(nn))[:, None]
     r = np.argsort(np.argsort(-nn, axis=1, kind='stable'), axis=1, kind='stable')
     rank01 = (1 - r / nn.shape[1]).astype(np.float32)
@@ -55,14 +55,14 @@ class FeatureBuilder:
         return self
 
     def transform(self, ids, nn=None):
-        """返回候选 [N, C] 和特征 [N, C, D]；nn 为神经集成概率 [N, H]（可选）。"""
+        """返回候选 [N, C] 和特征 [N, C, D]；nn 为神经推荐模型的概率 [N, H]（可选）。"""
         ds = self.ds
         x = ds.symptom_matrix(ids)
         k32, cond, pop = self.m32.parts(x)
         k8 = self.m8.knn_scores(x)
         k2 = self.m2.knn_scores(x)
         k32raw = self.m32raw.knn_scores(x)
-        base = k32 + 2 * cond + 0.01 * pop                     # 统计模型总分，用来召回
+        base = k32 + 2 * cond + 0.01 * pop                     # 三路打分加权求和，用来召回
         rows = np.arange(len(ids))[:, None]
         cand = np.argsort(-base, axis=1, kind='stable')[:, :C]
         # 共现一致性：其他高分候选药"带出"这味药的概率之和
@@ -97,7 +97,7 @@ class FeatureBuilder:
 def oof_features(ds, ids, folds=5, f1_weight=True, seed=2026, neural=None):
     """out-of-fold 特征：记录随机分成 folds 折，每一折的特征只用其余折拟合的模型计算。
 
-    neural(rest, part)：用 rest 训练神经集成、返回 part 的概率；为 None 时只用统计特征。
+    neural(rest, part)：用 rest 训练神经推荐模型、返回 part 的概率；为 None 时只用统计特征。
     """
     ids = sorted(ids)
     order = np.random.default_rng(seed).permutation(len(ids))

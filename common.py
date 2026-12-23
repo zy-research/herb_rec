@@ -11,7 +11,7 @@ from data import load_data, load_name_vectors, split_train
 from metrics import f1_at_5
 
 ROOT = Path(__file__).resolve().parent
-# 官方发布包目录（含 data/ features/ SHA256SUMS.txt），可用 --release-dir 覆盖
+# 官方发布包目录（含 data/ features/ SHA256SUMS.txt）；数据放在别处时，修改这里的路径
 DEFAULT_RELEASE = (ROOT.parent / '01 基础资料' / '2026Project' /
                    'Herb_Recommandation_2026' / 'Herb_Recommendation_2026')
 TOP_K = 5

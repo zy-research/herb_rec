@@ -1,4 +1,4 @@
-"""神经模型集成：图模型（LightGCN + 注意力池化）与双塔 MLP，softmax 列表损失。
+"""神经推荐模型：图神经网络（LightGCN 传播 + 注意力池化）与双塔模型，Listwise softmax 损失。
 
 两种模型的输入都是症状多热向量 [B, S]，输出 805 味药的打分 [B, H]。
 症状和药物的初始向量 = ID 嵌入 + BGE 名称向量的线性投影。
@@ -70,7 +70,7 @@ class GraphHerbRec(nn.Module):
 
 
 class MLPRec(nn.Module):
-    """双塔：症状向量取均值后经残差 MLP，与药物向量做内积。"""
+    """双塔模型：症状向量取均值后经残差 MLP，与药物向量做内积。"""
 
     def __init__(self, sym_names, herb_names, dim=128, dropout=0.2):
         super().__init__()
